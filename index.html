@@ -363,7 +363,8 @@ function compute(d){
     const pnl = value != null && cost && b.coin !== "USDC" ? value - cost : null;
     if (value != null) spotValue += value;
     if (pnl != null) spotUpnl += pnl;
-    spot.push({acct:acct.label, coin:b.coin, total, hold:+b.hold, price, value, cost:b.coin === "USDC" ? null : cost, pnl});
+    spot.push({acct:acct.label, coin:b.coin, total, hold:+b.hold, price, value, cost:b.coin === "USDC" ? null : cost, pnl,
+      avg: b.coin !== "USDC" && cost > 0 ? cost / total : null, avgSrc: cost > 0 ? "pos" : null});
   }));
   spot.sort((a,b) => (b.value || 0) - (a.value || 0));
 
@@ -403,6 +404,17 @@ function compute(d){
   }));
   const trades = [...groups.values()].map(g => Object.assign(g, {px: g.sz ? g.ntl / g.sz : 0, net: g.pnl - g.fee}))
     .sort((a,b) => b.time - a.time);
+
+  // Prix moyen d'achat spot de repli (jetons reçus par transfert : coût inconnu côté Hyperliquid)
+  const buyAgg = {};
+  trades.forEach(t => { if (t.spot && t.side === "B"){ const k = t.coin.split("/")[0]; const a = buyAgg[k] || (buyAgg[k] = {sz:0, ntl:0}); a.sz += t.sz; a.ntl += t.ntl; } });
+  spot.forEach(x => {
+    if (x.avg == null && x.coin !== "USDC" && buyAgg[x.coin] && buyAgg[x.coin].sz){
+      x.avg = buyAgg[x.coin].ntl / buyAgg[x.coin].sz; x.avgSrc = "hist";
+      x.cost = x.avg * x.total;
+      if (x.value != null){ x.pnl = x.value - x.cost; spotUpnl += x.pnl; }
+    }
+  });
 
   // Funding
   let fundIn = 0, fundOut = 0;
@@ -577,7 +589,7 @@ function render(){
     </tr>`;
   }).join("");
   parts.push(`<section class="blk"><div class="blk-h"><h2>Positions perp<span class="count">${m.positions.length}</span></h2><span class="side muted">Marge utilisée ${usd(m.marginUsed)}</span></div>
-    <div class="tbl-wrap">${m.positions.length ? `<table><thead><tr><th>Actif</th><th>Sens</th><th class="r">Taille</th><th class="r">Valeur</th><th class="r">Entrée</th><th class="r">Prix</th><th class="r">PnL latent</th><th>Levier</th><th class="r">Marge</th><th class="r">Liquidation</th><th class="r">Distance</th><th class="r">Funding</th></tr></thead><tbody>${posRows}</tbody></table>` : `<div class="empty">Aucune position perp ouverte.</div>`}</div></section>`);
+    <div class="tbl-wrap">${m.positions.length ? `<table><thead><tr><th>Actif</th><th>Sens</th><th class="r">Taille</th><th class="r">Valeur</th><th class="r">Prix moyen d'entrée</th><th class="r">Prix actuel</th><th class="r">PnL latent</th><th>Levier</th><th class="r">Marge</th><th class="r">Liquidation</th><th class="r">Distance</th><th class="r">Funding</th></tr></thead><tbody>${posRows}</tbody></table>` : `<div class="empty">Aucune position perp ouverte.</div>`}</div></section>`);
 
   // Ordres
   const ordRows = m.orders.map(o => {
@@ -603,12 +615,13 @@ function render(){
       <td class="num r">${qty(s.total)}${s.hold ? `<div class="acct">${qty(s.hold)} en ordre</div>` : ""}</td>
       <td class="num r">${px(s.price)}</td>
       <td class="num r">${usd(s.value)}</td>
+      <td class="num r">${s.avg != null ? px(s.avg) + (s.avgSrc === "hist" ? `<div class="acct">d'après tes achats</div>` : "") : "—"}</td>
       <td class="num r">${s.cost ? usd(s.cost) : "—"}</td>
       <td class="num r ${cls(s.pnl)}">${s.pnl != null ? usd(s.pnl, true) + `<div class="acct">${pct(s.pnl / s.cost * 100, true)}</div>` : "—"}</td>
       <td class="num r">${m.spotValue && s.value ? pct(s.value / m.spotValue * 100) : "—"}</td>
     </tr>`).join("");
   parts.push(`<section class="blk"><div class="blk-h"><h2>Soldes spot<span class="count">${m.spot.length}</span></h2><span class="side muted">${usd(m.spotValue)}</span></div>
-    <div class="tbl-wrap">${m.spot.length ? `<table><thead><tr><th>Jeton</th><th class="r">Quantité</th><th class="r">Prix</th><th class="r">Valeur</th><th class="r">Coût d'achat</th><th class="r">PnL latent</th><th class="r">Poids</th></tr></thead><tbody>${spotRows}</tbody></table>` : `<div class="empty">Aucun solde spot.</div>`}</div></section>`);
+    <div class="tbl-wrap">${m.spot.length ? `<table><thead><tr><th>Jeton</th><th class="r">Quantité</th><th class="r">Prix actuel</th><th class="r">Valeur</th><th class="r">Prix moyen d'achat</th><th class="r">Coût total</th><th class="r">PnL latent</th><th class="r">Poids</th></tr></thead><tbody>${spotRows}</tbody></table>` : `<div class="empty">Aucun solde spot.</div>`}</div></section>`);
 
   // Performance
   const periods = [["day","24 h"],["week","7 j"],["month","30 j"],["allTime","Tout"]];
