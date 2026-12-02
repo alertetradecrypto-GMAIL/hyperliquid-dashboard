@@ -163,10 +163,14 @@ footer{font-size:12px;color:var(--muted);border-top:1px solid var(--line);paddin
     <label>Alerte ordre : distance max (%)
       <input id="inOrd" type="number" min="0.05" step="0.25">
     </label>
-    <label>Versement net ($)
-      <input id="inDep" type="number" min="0" step="100" placeholder="ex. 6700">
+    <label class="full">Versement net ($)
+      <div class="row">
+        <input id="inDep" type="number" min="0" step="0.01" placeholder="ex. 6700" style="flex:1;min-width:140px">
+        <button class="btn" type="button" id="btnAutoDep" title="Calculer automatiquement à partir des dépôts et retraits enregistrés par Hyperliquid pour cette adresse">Calculer depuis Hyperliquid</button>
+      </div>
+      <span id="depHint" class="muted" style="font-size:11px"></span>
     </label>
-    <div class="row"><button class="btn primary" type="submit">Enregistrer et recharger</button></div>
+    <div class="row full"><button class="btn primary" type="submit">Enregistrer et recharger</button></div>
   </form>
 
   <div id="alerts" aria-live="polite"></div>
@@ -742,6 +746,60 @@ document.getElementById("btnRefresh").addEventListener("click", () => run());
 document.getElementById("btnSettings").addEventListener("click", (e) => {
   const f = document.getElementById("settings"); f.hidden = !f.hidden;
   e.currentTarget.setAttribute("aria-expanded", String(!f.hidden));
+});
+document.getElementById("btnAutoDep").addEventListener("click", async () => {
+  const btn = document.getElementById("btnAutoDep");
+  const hint = document.getElementById("depHint");
+  const inp = document.getElementById("inDep");
+  const addr = (document.getElementById("inAddr").value || CFG.address || "").trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)){
+    hint.textContent = "Saisis d'abord l'adresse du wallet ci-dessus.";
+    hint.style.color = "var(--down)";
+    return;
+  }
+  const originalLabel = btn.textContent;
+  btn.disabled = true; btn.textContent = "Calcul en cours…";
+  hint.textContent = "Lecture des mouvements enregistrés par Hyperliquid…";
+  hint.style.color = "var(--muted)";
+  try {
+    // Paginer tous les mouvements non-funding (dépôts, retraits, transferts internes, vault)
+    const user = addr.toLowerCase();
+    const seen = new Set();
+    let start = 0, pages = 0;
+    let deposits = 0, withdrawals = 0, nDep = 0, nWd = 0;
+    for (pages = 0; pages < 50; pages++){
+      const batch = await info({type:"userNonFundingLedgerUpdates", user, startTime:start});
+      if (!Array.isArray(batch) || !batch.length) break;
+      let maxT = start;
+      for (const x of batch){
+        const k = (x.time) + "|" + (x.hash || "") + "|" + ((x.delta && x.delta.type) || "");
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (x.time > maxT) maxT = x.time;
+        const d = x.delta || {}; const t = d.type || "";
+        const usdc = +d.usdc || 0;
+        if (t === "deposit"){ deposits += usdc; nDep++; }
+        else if (t === "withdraw"){ withdrawals += Math.abs(usdc); nWd++; }
+      }
+      if (batch.length < 500 || maxT <= start) break;
+      start = maxT;
+    }
+    const net = deposits - withdrawals;
+    if (deposits === 0 && withdrawals === 0){
+      hint.textContent = "Aucun dépôt ou retrait trouvé pour cette adresse.";
+      hint.style.color = "var(--warn)";
+    } else {
+      inp.value = net.toFixed(2);
+      hint.innerHTML = `Dépôts : <strong>${nf(2).format(deposits)} $</strong> (${nDep}) · Retraits : <strong>${nf(2).format(withdrawals)} $</strong> (${nWd}) → Net : <strong>${nf(2).format(net)} $</strong>. Clique « Enregistrer et recharger » pour valider.`;
+      hint.style.color = "var(--up)";
+    }
+  } catch(err){
+    console.error(err);
+    hint.textContent = "Erreur : " + (err.message || err);
+    hint.style.color = "var(--down)";
+  } finally {
+    btn.disabled = false; btn.textContent = originalLabel;
+  }
 });
 document.getElementById("settings").addEventListener("submit", (e) => {
   e.preventDefault();
